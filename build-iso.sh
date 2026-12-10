@@ -598,7 +598,7 @@ extract_iso() {
         *)     arch_short="$ARCH" ;;
     esac
     for candidate in "/install.${ARCH}" "/install.${arch_short}" "/install"; do
-        if echo "$listing" | rg -q "^${candidate#/}$"; then
+        if echo "$listing" | grep -Eq "^${candidate#/}$"; then
             install_dir="$candidate"
             break
         fi
