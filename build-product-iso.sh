@@ -98,13 +98,15 @@ deb_pool_name() {
 }
 
 EXTRA_DEBS=""
-EXTRA_PKGS="${PRODUCT_PACKAGES:-}"
+INSTALLED_PRODUCT_PACKAGES="${PRODUCT_PACKAGES:-}"
 PRODUCT_DEBS_PACKAGES="${PRODUCT_DEBS_PACKAGES:-}"
 
-# Ensure nginx + openssl are present when shared web UI/API proxying is enabled.
+# Ensure nginx + openssl are both in the offline pool AND installed on target
+# when shared web UI/API proxying is enabled.
 if [ -n "${WEB_UI_ROOT:-}" ] || [ -n "${WEB_API_PORT:-}" ]; then
-    EXTRA_PKGS="nginx openssl ${EXTRA_PKGS}"
+    INSTALLED_PRODUCT_PACKAGES="nginx openssl ${INSTALLED_PRODUCT_PACKAGES}"
 fi
+EXTRA_PKGS="${INSTALLED_PRODUCT_PACKAGES}"
 
 # Collect optional product .deb packages.
 if [ -n "${PRODUCT_DEBS_DIR}" ] && [ -d "${PRODUCT_DEBS_DIR}" ]; then
@@ -177,7 +179,7 @@ SMOOTHKERNEL_LIBC_PACKAGE="$SK_LIBC_PKG" \
 SMOOTHKERNEL_IMAGE_FILENAME="$SK_IMG_FILE" \
 SMOOTHKERNEL_HEADERS_FILENAME="$SK_HDR_FILE" \
 SMOOTHKERNEL_LIBC_FILENAME="$SK_LIBC_FILE" \
-PRODUCT_PACKAGES="${PRODUCT_PACKAGES:-}" \
+PRODUCT_PACKAGES="$INSTALLED_PRODUCT_PACKAGES" \
 PRODUCT_DEBS_PACKAGES="$PRODUCT_DEBS_PACKAGES" \
 WEB_UI_ROOT="${WEB_UI_ROOT:-}" \
 WEB_API_PORT="${WEB_API_PORT:-}" \

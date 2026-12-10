@@ -2887,8 +2887,12 @@ GRUBCFG
     echo "  Resulting /boot contents:"
     ls -lh "$TARGET/boot/"vmlinuz* "$TARGET/boot/"initrd* 2>&1 | sed 's/^/    /' || true
 
-    # Base firewall: allow SSH + established. Project hook can add more.
-    cat > "$TARGET/etc/nftables.conf" << 'NFT'
+    # Base firewall: allow SSH + established (and HTTP/HTTPS when web UI/API is enabled).
+    _nft_web_rule=""
+    if [ -n "${WEB_UI_ROOT:-}" ] || [ -n "${WEB_API_PORT:-}" ]; then
+        _nft_web_rule='        tcp dport { 80, 443 } accept comment "HTTP/HTTPS Web UI"'
+    fi
+    cat > "$TARGET/etc/nftables.conf" << NFT
 #!/usr/sbin/nft -f
 flush ruleset
 table inet filter {
@@ -2899,6 +2903,7 @@ table inet filter {
         meta l4proto icmp accept
         meta l4proto icmpv6 accept
         tcp dport 22 accept comment "SSH"
+${_nft_web_rule}
     }
     chain forward {
         type filter hook forward priority 0; policy drop;
@@ -2980,8 +2985,9 @@ UNIT
         {
             cat <<NGINX_HEAD
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
     server_name _;
 
     ssl_certificate     ${_tls_dir}/cert.pem;
