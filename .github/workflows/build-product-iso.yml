@@ -60,9 +60,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             xorriso isolinux syslinux-common \
-            cpio gzip zstd \
+            cpio gzip zstd file gcc \
             dpkg-dev wget curl ca-certificates \
-            dosfstools debootstrap \
+            ripgrep dosfstools debootstrap \
             apt-utils gnupg debian-archive-keyring openssl
 
       - name: Download product .deb artifacts
