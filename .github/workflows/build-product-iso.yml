@@ -43,6 +43,21 @@ on:
         required: false
         default: "main"
         type: string
+      runs_on_json:
+        description: "Optional JSON array of runner labels (overrides default ubuntu-24.04/arm)"
+        required: false
+        default: ""
+        type: string
+      product_deb_env:
+        description: "Optional env var name to export with the downloaded product .deb path (e.g. SMOOTHROUTER_DEB, SMOOTHNAS_DEB)"
+        required: false
+        default: ""
+        type: string
+      retention_days:
+        description: "Artifact retention days"
+        required: false
+        default: 90
+        type: number
 
 permissions:
   contents: read
@@ -51,7 +66,7 @@ permissions:
 jobs:
   build-iso:
     name: Build ${{ inputs.product_id }} ISO (${{ inputs.arch }})
-    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.runs_on_json != '' && fromJSON(inputs.runs_on_json) || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -111,6 +126,12 @@ jobs:
           SMOOTHLLM_DEBS_DIR: ${{ github.workspace }}/release-debs
           PRODUCT_DEBS_DIR: ${{ github.workspace }}/release-debs
         run: |
+          if [ -n "${{ inputs.product_deb_env }}" ]; then
+            _prod_deb="$(ls "${{ github.workspace }}"/release-debs/${{ inputs.product_id }}_*_${DEB_ARCH}.deb 2>/dev/null | head -n 1 || true)"
+            if [ -n "$_prod_deb" ]; then
+              export "${{ inputs.product_deb_env }}=${_prod_deb}"
+            fi
+          fi
           if [ "${{ inputs.use_shared_builder }}" = "true" ]; then
             "${SMOOTHISO_DIR}/build-product-iso.sh" \
               --product-dir "${{ github.workspace }}" \
@@ -129,3 +150,4 @@ jobs:
           name: ${{ inputs.iso_artifact_name != '' && inputs.iso_artifact_name || format('{0}-iso-{1}', inputs.product_id, inputs.arch) }}
           path: iso/output/${{ inputs.product_id }}-*.iso
           if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
