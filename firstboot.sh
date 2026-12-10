@@ -47,6 +47,27 @@ systemctl enable ssh.service 2>/dev/null || true
 systemctl start ssh.service 2>/dev/null || true
 echo "SSH configured and started."
 
+# --- Shared self-signed TLS + nginx startup (when web UI/API configured) ---
+if [ -n "${WEB_UI_ROOT:-}" ] || [ -n "${WEB_API_PORT:-}" ]; then
+    _tls_dir="${TLS_DIR:-/etc/${PRODUCT_ID}/tls}"
+    mkdir -p "$_tls_dir"
+    if [ ! -f "$_tls_dir/cert.pem" ] && command -v openssl >/dev/null 2>&1; then
+        _host=$(hostname)
+        openssl req -x509 -nodes \
+            -days 3650 \
+            -newkey rsa:2048 \
+            -keyout "$_tls_dir/key.pem" \
+            -out "$_tls_dir/cert.pem" \
+            -subj "/CN=${_host}/O=${PRODUCT_NAME:-SmoothOS}" \
+            -addext "subjectAltName=DNS:${_host},DNS:localhost,IP:127.0.0.1" \
+            2>/dev/null || true
+        chmod 600 "$_tls_dir/key.pem" 2>/dev/null || true
+        chmod 644 "$_tls_dir/cert.pem" 2>/dev/null || true
+    fi
+    systemctl enable nginx.service 2>/dev/null || true
+    systemctl --no-block restart nginx.service 2>/dev/null || true
+fi
+
 # --- Product-specific first boot steps ---
 if [ -f /usr/local/lib/smoothiso/firstboot-ext.sh ]; then
     echo "Running product first boot extension..."

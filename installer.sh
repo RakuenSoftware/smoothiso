@@ -2489,6 +2489,71 @@ HOOK
         fi
     ' 2>/dev/null || true
 
+    # Shared SmoothKernel installation (opt-in via SMOOTHISO_MANAGE_SMOOTHKERNEL=1).
+    if [ "${SMOOTHISO_MANAGE_SMOOTHKERNEL:-0}" = "1" ] && [ -n "${SMOOTHKERNEL_IMAGE_PACKAGE:-}" ]; then
+        ui_status "Installing packages" "Staging SmoothKernel packages." 3 6
+        mkdir -p "$TARGET/opt/${PRODUCT_ID}/repo/pool"
+        for _sk_file in \
+            "${SMOOTHKERNEL_IMAGE_FILENAME:-}" \
+            "${SMOOTHKERNEL_HEADERS_FILENAME:-}" \
+            "${SMOOTHKERNEL_LIBC_FILENAME:-}"; do
+            [ -n "$_sk_file" ] || continue
+            if [ -n "${SMOOTHISO_OFFLINE_REPO:-}" ]; then
+                cp "$TARGET$SMOOTHISO_OFFLINE_REPO/pool/${_sk_file}" \
+                   "$TARGET/opt/${PRODUCT_ID}/repo/pool/${_sk_file}" || \
+                    die "SmoothKernel package ${_sk_file} missing from the install medium"
+            fi
+        done
+
+        DEBIAN_FRONTEND=noninteractive chroot "$TARGET" apt-get install -y -qq \
+            zstd xz-utils apt-utils dpkg-dev 2>/dev/null || true
+
+        chroot "$TARGET" sh -eu -c "
+            cd '/opt/${PRODUCT_ID}/repo'
+            if command -v dpkg-scanpackages >/dev/null 2>&1; then
+                dpkg-scanpackages --multiversion pool /dev/null > Packages
+            elif command -v apt-ftparchive >/dev/null 2>&1; then
+                apt-ftparchive packages pool > Packages
+            else
+                echo 'ERROR: neither dpkg-scanpackages nor apt-ftparchive available' >&2
+                exit 1
+            fi
+        "
+
+        cat > "$TARGET/etc/apt/sources.list.d/${PRODUCT_ID}-local.list" <<SOURCES
+deb [trusted=yes] file:///opt/${PRODUCT_ID}/repo ./
+SOURCES
+        cat > "$TARGET/etc/apt/preferences.d/${PRODUCT_ID}-kernel" <<'PREF'
+Package: linux-image-*-smoothkernel linux-headers-*-smoothkernel linux-libc-dev
+Pin: origin ""
+Pin-Priority: 1001
+PREF
+        cat > "$TARGET/etc/apt/preferences.d/${PRODUCT_ID}-no-debian-kernel" <<'PREF'
+Package: linux-image-* linux-headers-*
+Pin: release o=Debian
+Pin-Priority: -1
+PREF
+
+        DEBIAN_FRONTEND=noninteractive chroot "$TARGET" apt-get update -qq
+        ui_status "Installing packages" "Installing SmoothKernel." 3 6
+        DEBIAN_FRONTEND=noninteractive chroot "$TARGET" apt-get install -y -qq \
+            "$SMOOTHKERNEL_IMAGE_PACKAGE" \
+            ${SMOOTHKERNEL_HEADERS_PACKAGE:+"$SMOOTHKERNEL_HEADERS_PACKAGE"} \
+            ${SMOOTHKERNEL_LIBC_PACKAGE:+"$SMOOTHKERNEL_LIBC_PACKAGE"}
+    fi
+
+    # Shared declarative product packages (opt-in via PRODUCT_PACKAGES / PRODUCT_DEBS_PACKAGES).
+    if [ -n "${PRODUCT_PACKAGES:-}" ]; then
+        ui_status "Installing packages" "Installing ${PRODUCT_NAME} packages." 3 6
+        DEBIAN_FRONTEND=noninteractive chroot "$TARGET" apt-get install -y -qq --no-install-recommends \
+            $PRODUCT_PACKAGES
+    fi
+    if [ -n "${PRODUCT_DEBS_PACKAGES:-}" ]; then
+        ui_status "Installing packages" "Installing ${PRODUCT_NAME} distribution packages." 3 6
+        DEBIAN_FRONTEND=noninteractive chroot "$TARGET" apt-get install -y -qq --no-install-recommends \
+            $PRODUCT_DEBS_PACKAGES
+    fi
+
     # Product-specific packages.
     ui_status "Installing packages" "Installing product-specific packages." 3 6
     if [ -f /smoothiso-hooks/packages.sh ]; then
@@ -2867,7 +2932,11 @@ NFT
         mkdir -p "$TARGET/usr/local/lib/smoothiso"
         if [ ! -f "$TARGET/usr/local/lib/smoothiso/config.sh" ]; then
             for kv in "PRODUCT_ID=$PRODUCT_ID" "PRODUCT_NAME=$PRODUCT_NAME" \
-                      "DATA_DIR=$DATA_DIR"; do
+                      "VERSION=${VERSION:-}" "DATA_DIR=$DATA_DIR" \
+                      "TLS_DIR=${TLS_DIR:-/etc/${PRODUCT_ID}/tls}" \
+                      "WEB_UI_ROOT=${WEB_UI_ROOT:-}" \
+                      "WEB_API_PORT=${WEB_API_PORT:-}" \
+                      "ADMIN_EXTRA_GROUPS=${ADMIN_EXTRA_GROUPS:-}"; do
                 printf "%s='%s'\n" "${kv%%=*}" \
                     "$(printf '%s' "${kv#*=}" | sed "s/'/'\\\\''/g")"
             done > "$TARGET/usr/local/lib/smoothiso/config.sh"
@@ -2889,6 +2958,104 @@ WantedBy=multi-user.target
 UNIT
         chroot "$TARGET" systemctl enable "${PRODUCT_ID}-firstboot.service" \
             2>/dev/null || true
+    fi
+
+    # Shared admin extra groups (opt-in via ADMIN_EXTRA_GROUPS).
+    if [ -n "${ADMIN_EXTRA_GROUPS:-}" ] && chroot "$TARGET" id admin >/dev/null 2>&1; then
+        _old_ifs="$IFS"
+        IFS=","
+        for _grp in $ADMIN_EXTRA_GROUPS; do
+            [ -n "$_grp" ] || continue
+            chroot "$TARGET" groupadd --system --force "$_grp" 2>/dev/null || true
+            chroot "$TARGET" usermod --append --groups "$_grp" admin 2>/dev/null || true
+        done
+        IFS="$_old_ifs"
+    fi
+
+    # Shared Smooth* nginx HTTPS reverse proxy (opt-in via WEB_UI_ROOT or WEB_API_PORT).
+    if [ -n "${WEB_UI_ROOT:-}" ] || [ -n "${WEB_API_PORT:-}" ]; then
+        _tls_dir="${TLS_DIR:-/etc/${PRODUCT_ID}/tls}"
+        _api_prefix="${WEB_API_PREFIX:-/api/}"
+        mkdir -p "$TARGET${_tls_dir}" "$TARGET/etc/nginx/sites-available" "$TARGET/etc/nginx/sites-enabled"
+        {
+            cat <<NGINX_HEAD
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name _;
+
+    ssl_certificate     ${_tls_dir}/cert.pem;
+    ssl_certificate_key ${_tls_dir}/key.pem;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+    ssl_prefer_server_ciphers on;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+NGINX_HEAD
+            if [ -n "${WEB_UI_ROOT:-}" ]; then
+                cat <<NGINX_ROOT
+
+    root ${WEB_UI_ROOT};
+    index index.html;
+NGINX_ROOT
+            fi
+            if [ -n "${WEB_API_PORT:-}" ]; then
+                cat <<NGINX_API
+
+    location ${_api_prefix} {
+        proxy_pass http://127.0.0.1:${WEB_API_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 30s;
+    }
+NGINX_API
+            fi
+            if [ -n "${WEB_UI_ROOT:-}" ]; then
+                cat <<'NGINX_SPA'
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+NGINX_SPA
+            fi
+            cat <<'NGINX_TAIL'
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name _;
+    return 301 https://$host$request_uri;
+}
+NGINX_TAIL
+        } > "$TARGET/etc/nginx/sites-available/${PRODUCT_ID}"
+        chroot "$TARGET" ln -sf "/etc/nginx/sites-available/${PRODUCT_ID}" "/etc/nginx/sites-enabled/${PRODUCT_ID}"
+        chroot "$TARGET" rm -f /etc/nginx/sites-enabled/default
+        chroot "$TARGET" systemctl enable nginx.service 2>/dev/null || true
+    fi
+
+    # Shared Smooth* login branding (opt-in via SMOOTHISO_MANAGE_BRANDING=1).
+    if [ "${SMOOTHISO_MANAGE_BRANDING:-0}" = "1" ]; then
+        cat > "$TARGET/etc/issue" <<ISSUE
+${PRODUCT_NAME} ${VERSION:-} (Debian ${DEBIAN_SUITE:-trixie}) \n \l
+
+Admin Web UI: https://\4
+
+ISSUE
+        cat > "$TARGET/etc/motd" <<MOTD
+
+Welcome to ${PRODUCT_NAME} ${VERSION:-} (Debian ${DEBIAN_SUITE:-trixie})
+  Admin Web UI: https://<host-ip>  (HTTP on port 80 redirects to HTTPS)
+
+MOTD
     fi
 
     # Product-specific configuration.

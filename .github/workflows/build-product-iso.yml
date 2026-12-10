@@ -1,0 +1,131 @@
+# Reusable GitHub Actions workflow for building a Smooth* product installer ISO
+# via RakuenSoftware/smoothiso (shared by SmoothNAS, SmoothRouter, SmoothLLM).
+name: Build Smooth* Product ISO
+
+on:
+  workflow_call:
+    inputs:
+      product_id:
+        description: "Product slug (e.g. smoothnas, smoothrouter, smoothllm)"
+        required: true
+        type: string
+      version:
+        description: "Release version string"
+        required: true
+        type: string
+      arch:
+        description: "Target Debian architecture (amd64 or arm64)"
+        required: false
+        default: "amd64"
+        type: string
+      smoothkernel_version_file:
+        description: "Path to pinned SmoothKernel release tag file"
+        required: false
+        default: "iso/smoothkernel-version"
+        type: string
+      debs_artifact:
+        description: "Optional workflow artifact name containing product .deb files"
+        required: false
+        default: ""
+        type: string
+      iso_artifact_name:
+        description: "Name for the uploaded ISO artifact"
+        required: false
+        default: ""
+        type: string
+      use_shared_builder:
+        description: "If true, invoke smoothiso/build-product-iso.sh directly instead of ./iso/build-iso.sh"
+        required: false
+        default: false
+        type: boolean
+      smoothiso_ref:
+        description: "Git ref of RakuenSoftware/smoothiso to check out"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build-iso:
+    name: Build ${{ inputs.product_id }} ISO (${{ inputs.arch }})
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ISO build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            xorriso isolinux syslinux-common \
+            cpio gzip zstd \
+            dpkg-dev wget curl ca-certificates \
+            dosfstools debootstrap \
+            apt-utils gnupg debian-archive-keyring openssl
+
+      - name: Download product .deb artifacts
+        if: inputs.debs_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.debs_artifact }}
+          path: release-debs
+
+      - name: Read pinned SmoothKernel version
+        id: kernel
+        run: |
+          if [ -f "${{ inputs.smoothkernel_version_file }}" ]; then
+            echo "tag=$(tr -d '[:space:]' < '${{ inputs.smoothkernel_version_file }}')" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download pinned SmoothKernel debs
+        if: steps.kernel.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p smoothkernel-debs
+          gh release download "${{ steps.kernel.outputs.tag }}" \
+            --repo RakuenSoftware/smoothkernel \
+            --pattern "linux-image-[0-9]*_*_${{ inputs.arch }}.deb" \
+            --pattern "linux-headers-[0-9]*_*_${{ inputs.arch }}.deb" \
+            --pattern "linux-libc-dev_*_${{ inputs.arch }}.deb" \
+            --dir smoothkernel-debs \
+            --skip-existing
+
+      - name: Clone smoothiso
+        run: |
+          git clone --depth 1 --branch "${{ inputs.smoothiso_ref }}" \
+            https://github.com/RakuenSoftware/smoothiso.git \
+            "${{ github.workspace }}/../smoothiso"
+
+      - name: Build ISO
+        env:
+          VERSION: ${{ inputs.version }}
+          DEB_ARCH: ${{ inputs.arch }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          SMOOTHISO_DIR: ${{ github.workspace }}/../smoothiso
+          SMOOTHKERNEL_DIR: ${{ github.workspace }}/smoothkernel-debs
+          SMOOTHLLM_DEBS_DIR: ${{ github.workspace }}/release-debs
+          PRODUCT_DEBS_DIR: ${{ github.workspace }}/release-debs
+        run: |
+          if [ "${{ inputs.use_shared_builder }}" = "true" ]; then
+            "${SMOOTHISO_DIR}/build-product-iso.sh" \
+              --product-dir "${{ github.workspace }}" \
+              --version "${VERSION}" \
+              --arch "${DEB_ARCH}" \
+              --smoothkernel-dir "${SMOOTHKERNEL_DIR}" \
+              --debs-dir "${PRODUCT_DEBS_DIR}"
+          else
+            ./iso/build-iso.sh "${VERSION}"
+          fi
+          ls -lh iso/output/
+
+      - name: Upload built ISO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.iso_artifact_name != '' && inputs.iso_artifact_name || format('{0}-iso-{1}', inputs.product_id, inputs.arch) }}
+          path: iso/output/${{ inputs.product_id }}-*.iso
+          if-no-files-found: error
