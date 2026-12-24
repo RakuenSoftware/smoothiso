@@ -2945,6 +2945,7 @@ NFT
                 printf "%s='%s'\n" "${kv%%=*}" \
                     "$(printf '%s' "${kv#*=}" | sed "s/'/'\\\\''/g")"
             done > "$TARGET/usr/local/lib/smoothiso/config.sh"
+            chmod 644 "$TARGET/usr/local/lib/smoothiso/config.sh"
         fi
 
         cat > "$TARGET/etc/systemd/system/${PRODUCT_ID}-firstboot.service" << UNIT
@@ -2955,6 +2956,9 @@ ConditionPathExists=!${DATA_DIR}/.firstboot-done
 
 [Service]
 Type=oneshot
+Environment="PRODUCT_ID=${PRODUCT_ID}"
+Environment="DATA_DIR=${DATA_DIR}"
+Environment="SMOOTHISO_FIRSTBOOT_MARKER=${DATA_DIR}/.firstboot-done"
 ExecStart=/usr/local/bin/${PRODUCT_ID}-firstboot
 RemainAfterExit=true
 
